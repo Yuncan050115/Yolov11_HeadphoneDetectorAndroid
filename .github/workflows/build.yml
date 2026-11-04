@@ -19,7 +19,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+
+      # android-actions/setup-android pulls an SDK *preview* command-line tool and
+      # sdkmanager then aborts on the preview licence prompt. The runner image
+      # already ships an SDK, so install only what this build pins in
+      # app/build.gradle.kts (compileSdk 35, ndkVersion 27.2.12479018, cmake 3.22.1)
+      # and accept the licences explicitly.
+      - name: Install pinned NDK, CMake and platform
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "cmake;3.22.1" \
+            "ndk;27.2.12479018" \
+            </dev/null
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
