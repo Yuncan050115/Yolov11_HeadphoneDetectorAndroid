@@ -15,20 +15,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # android-actions/setup-android pulls an SDK *preview* command-line tool and
-      # sdkmanager then aborts on the preview licence prompt. The runner image
-      # already ships an SDK, so install only what this build pins in
-      # app/build.gradle.kts (compileSdk 35, ndkVersion 27.2.12479018, cmake 3.22.1)
-      # and accept the licences explicitly.
+      # android-actions/setup-android@v3 installs an SDK *preview* command-line
+      # tool and sdkmanager then aborts on the preview licence prompt. The runner
+      # image already ships an Android SDK, so locate its sdkmanager and install
+      # only what app/build.gradle.kts pins: compileSdk 35, ndkVersion
+      # 27.2.12479018, cmake 3.22.1.
+      #
+      # `sdkmanager` is not on PATH on these images — it lives under
+      # $ANDROID_HOME/cmdline-tools/<version>/bin/, and the version directory
+      # name changes with the image, so it has to be discovered.
       - name: Install pinned NDK, CMake and platform
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install \
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK root: $SDK"
+          SDKMGR=""
+          for cand in "$SDK"/cmdline-tools/latest/bin/sdkmanager \
+                      "$SDK"/cmdline-tools/bin/sdkmanager \
+                      "$SDK"/tools/bin/sdkmanager; do
+            [ -x "$cand" ] && SDKMGR="$cand" && break
+          done
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -1)
+          fi
+          if [ -z "$SDKMGR" ]; then
+            echo "::error::sdkmanager not found under $SDK — listing what is there:"
+            ls -la "$SDK" || true
+            exit 1
+          fi
+          echo "using: $SDKMGR"
+          yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          "$SDKMGR" --install \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "cmake;3.22.1" \
@@ -38,12 +61,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
       - name: Strip machine-local proxy settings
-        # gradle.properties carries a developer proxy (127.0.0.1:7897) that must
-        # not apply on a CI runner.
+        # gradle.properties carries a developer proxy (127.0.0.1:7897) inside
+        # org.gradle.jvmargs. On a runner it breaks every dependency download.
         run: sed -i '/proxyHost/d;/proxyPort/d' gradle.properties
+
       - name: Assemble debug
         run: gradle --no-daemon assembleDebug
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
